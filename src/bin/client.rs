@@ -51,6 +51,7 @@ async fn main() {
         }
     });
 
+    // Spawn some client tasks
     let t1 = tokio::spawn(async move {
         // Construct the request (with channel so we can get the result back)
         let (resp_tx, resp_rx) = oneshot::channel();
