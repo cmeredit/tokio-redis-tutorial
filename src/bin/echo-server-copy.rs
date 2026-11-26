@@ -12,8 +12,14 @@ async fn main() -> io::Result<()> {
         let (mut socket, _) = listener.accept().await?;
 
         tokio::spawn(async move {
-            todo!("Implement");
+            // Split the socket into a reader and writer
+            // Note - these need to stay in the same task
+            let (mut reader, mut writer) = socket.split();
 
+            // tokio::io lets us copy the reader contents straight back to the writer!
+            if io::copy(&mut reader, &mut writer).await.is_err() {
+                eprintln!("Failed to copy!");
+            }
         });
     }
 }
