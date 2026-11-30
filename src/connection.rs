@@ -1,5 +1,6 @@
-use bytes::BytesMut;
+use bytes::{Buf, BytesMut};
 use mini_redis::{Frame, Result};
+use std::io::Cursor;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
@@ -56,7 +57,40 @@ impl Connection {
     }
 
     fn parse_frame(&mut self) -> Result<Option<Frame>> {
-        unimplemented!("")
+        let mut buf = Cursor::new(&self.buffer[..]);
+
+        // Frame::check from mini-redis is what actually looks at the bytes.
+        // If you're asking "Wait, where do we actually do our manual checks?",
+        // that's where you want to look.
+        //
+        // When implementing your own protocol, this is one place you'll need to
+        // do your own stuff!
+        match Frame::check(&mut buf) {
+            Ok(_) => {
+                // A frame is ready!
+
+                // buf.position() - current cursor position.
+                // Since we reset this every time we parse a frame, this
+                // points at the end of the frame data.
+                let len = buf.position() as usize;
+
+                // Parse the frame.
+                // We need to reset the cursor position for Frame::parse to work correctly
+                // E.g., Frame::parse calls Frame::get_line, which starts its read from the cursor position.
+                buf.set_position(0);
+                let frame = Frame::parse(&mut buf)?;
+
+                // Discard the buffered frame bytes
+                self.buffer.advance(len);
+
+                Ok(Some(frame))
+            }
+            // Not enough data has been buffered.
+            // We indicate this to callers by returning an Ok result, but with None
+            Err(mini_redis::frame::Error::Incomplete) => Ok(None),
+            // ... But if we get a "real" error, pass it up.
+            Err(e) => Err(e.into()),
+        }
     }
 
     // Writes the frame to the stream.
