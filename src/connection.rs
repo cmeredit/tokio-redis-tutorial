@@ -1,18 +1,20 @@
 use bytes::{Buf, BytesMut};
 use mini_redis::{Frame, Result};
 use std::io::Cursor;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::TcpStream;
 
 pub struct Connection {
-    stream: TcpStream,
+    // Set up buffered writes instead of direct writes.
+    // See https://tokio.rs/tokio/tutorial/framing#parsing
+    stream: BufWriter<TcpStream>,
     buffer: BytesMut,
 }
 
 impl Connection {
     pub fn new(stream: TcpStream) -> Connection {
         Connection {
-            stream,
+            stream: BufWriter::new(stream),
             // 4 kilobytes
             buffer: BytesMut::with_capacity(1024usize * 4),
         }
@@ -95,6 +97,58 @@ impl Connection {
 
     // Writes the frame to the stream.
     pub async fn write_frame(&mut self, frame: &Frame) -> Result<()> {
-        unimplemented!("")
+        // In each case, write the marker byte, the contents, and end of line/frame
+        match frame {
+            Frame::Simple(val) => {
+                self.stream.write_u8(b'+').await?;
+                self.stream.write_all(val.as_bytes()).await?;
+                self.stream.write_all(b"\r\n").await?;
+            }
+            Frame::Error(val) => {
+                self.stream.write_u8(b'-').await?;
+                self.stream.write_all(val.as_bytes()).await?;
+                self.stream.write_all(b"\r\n").await?;
+            }
+            Frame::Integer(val) => {
+                self.stream.write_u8(b':').await?;
+                self.write_decimal(*val).await?;
+            }
+            Frame::Bulk(val) => {
+                let len = val.len();
+                self.stream.write_u8(b'$').await?;
+                self.write_decimal(len as u64).await?;
+                self.stream.write_all(val).await?;
+                self.stream.write_all(b"\r\n").await?;
+            }
+            Frame::Null => {
+                // Since we know the entire message, write it all at once.
+                self.stream.write_all(b"$-1\r\n").await?;
+            }
+            Frame::Array(_) => {
+                unimplemented!()
+            }
+        }
+
+        // I don't really know how to handle the flush failing
+        self.stream.flush().await?;
+
+        Ok(())
+    }
+
+    // Yoinked this straight from the tutorial repo
+    // https://github.com/tokio-rs/mini-redis/blob/tutorial/src/connection.rs#L223-L238
+    async fn write_decimal(&mut self, val: u64) -> tokio::io::Result<()> {
+        use std::io::Write;
+
+        // Convert the value to a string
+        let mut buf = [0u8; 12];
+        let mut buf = Cursor::new(&mut buf[..]);
+        write!(&mut buf, "{}", val)?;
+
+        let pos = buf.position() as usize;
+        self.stream.write_all(&buf.get_ref()[..pos]).await?;
+        self.stream.write_all(b"\r\n").await?;
+
+        Ok(())
     }
 }
